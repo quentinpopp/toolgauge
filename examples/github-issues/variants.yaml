@@ -1,0 +1,47 @@
+# Alternative wordings for the tool descriptions of suite.yaml.
+# Each variant replaces the descriptions it lists; the baseline is the suite
+# as written. Try them with:
+#
+#   toolgauge tune --variants examples/github-issues/variants.yaml \
+#     examples/github-issues/suite.yaml
+
+# Short and generic, the way descriptions look after a cleanup.
+concise:
+  create_issue: Create an issue.
+  search_issues: Search issues.
+  close_issue: Close an issue.
+  add_label: Add a label to an issue.
+
+# The same intent, with the words users actually use for it.
+with-synonyms:
+  create_issue: >
+    Create a new issue (ticket) in a GitHub repository. Use this to report a
+    bug or defect, file a feature request, or open a ticket.
+  search_issues: >
+    Search, find or list issues in a repository by text, state (open or
+    closed) or label. Use this to look up existing issues.
+  close_issue: >
+    Close an issue by number, optionally with a closing comment. Use this when
+    an issue is fixed, resolved, done, a duplicate or no longer relevant.
+  add_label: >
+    Add a label to an issue by number, to tag, categorise or prioritise it, for
+    example bug, priority or needs-triage.
+
+# Keeps the original wording and adds a concrete example request to each.
+with-examples:
+  create_issue: >
+    Create a new issue in a GitHub repository. Use this when the user wants to
+    report a bug or file a feature request. Example: "Report a bug in
+    acme/web: the login button is broken."
+  search_issues: >
+    Search existing issues in a repository by text, state (open or closed) or
+    label. Use this to find, list or look up issues before acting on them.
+    Example: "Find open issues in acme/web about checkout."
+  close_issue: >
+    Close an issue by number, optionally with a closing comment. Use this when
+    an issue is fixed, resolved, a duplicate or no longer relevant. Example:
+    "Issue 42 in acme/web is fixed, close it."
+  add_label: >
+    Add a label to an existing issue by number, for example to tag or
+    categorise it as bug, priority or needs-triage. Example: "Tag issue 15 in
+    acme/web with priority."

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,5 +64,89 @@ func TestUsageErrors(t *testing.T) {
 		if code, _ := cli(t, args...); code != exitError {
 			t.Errorf("%v: got exit %d, want %d", args, code, exitError)
 		}
+	}
+}
+
+const variants = "../../examples/github-issues/variants.yaml"
+
+// TestTuneEndToEnd runs the example variants on the mock provider: the
+// "concise" wording loses clearly on both sides of the split, and the
+// result is saved as JSON.
+func TestTuneEndToEnd(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "tune.json")
+	code, text := cli(t, "tune", "--variants", variants, "--runs", "10", "--out", out, suite)
+	if code != exitOK {
+		t.Fatalf("tune: %d\n%s", code, text)
+	}
+	for _, want := range []string{"for ranking", "held out", "baseline", "concise", "with-synonyms", "with-examples", "worse"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Split    struct{ Train, Holdout []string }
+		Analysis struct {
+			Rows           []struct{ Variant struct{ Name string } }
+			Recommendation string
+		}
+	}
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Analysis.Rows) != 4 || saved.Analysis.Rows[0].Variant.Name != "baseline" ||
+		len(saved.Split.Holdout) == 0 || saved.Analysis.Recommendation == "" {
+		t.Errorf("saved result incomplete: %+v", saved)
+	}
+	// Same seed, same answer.
+	_, first := cli(t, "tune", "--variants", variants, "--runs", "10", suite)
+	_, second := cli(t, "tune", "--variants", variants, "--runs", "10", suite)
+	if first != second {
+		t.Errorf("same seed gave different output:\n%s\n---\n%s", first, second)
+	}
+}
+
+func TestTuneErrors(t *testing.T) {
+	dir := t.TempDir()
+	badTool := filepath.Join(dir, "bad.yaml")
+	os.WriteFile(badTool, []byte("v:\n  no_such_tool: x\n"), 0o644)
+	for name, args := range map[string][]string{
+		"no variants flag":     {"tune", suite},
+		"missing variants":     {"tune", "--variants", "missing.yaml", suite},
+		"unknown tool":         {"tune", "--variants", badTool, suite},
+		"holdout out of range": {"tune", "--variants", variants, "--holdout", "1", suite},
+		"negative holdout":     {"tune", "--variants", variants, "--holdout", "-0.1", suite},
+		"no suite":             {"tune", "--variants", variants},
+		"invalid runs":         {"tune", "--variants", variants, "--runs", "0", suite},
+	} {
+		if code, out := cli(t, args...); code != exitError {
+			t.Errorf("%s: got exit %d, want %d\n%s", name, code, exitError, out)
+		}
+	}
+}
+
+func TestTuneNeedsScenariosToHoldOut(t *testing.T) {
+	dir := t.TempDir()
+	one := filepath.Join(dir, "suite.yaml")
+	os.WriteFile(one, []byte(`
+name: tiny
+tools: [{name: a, description: Do a}, {name: b, description: Do b}]
+scenarios:
+  - {id: x, prompt: do a, expect: {tool: a}}
+  - {id: y, prompt: do b, expect: {tool: b}}
+`), 0o644)
+	v := filepath.Join(dir, "v.yaml")
+	os.WriteFile(v, []byte("v:\n  a: Do the a thing\n"), 0o644)
+	code, out := cli(t, "tune", "--variants", v, one)
+	if code != exitError || !strings.Contains(out, "held out") {
+		t.Fatalf("want a clear error when nothing can be held out, got %d\n%s", code, out)
+	}
+	// Opting out works and says so.
+	code, out = cli(t, "tune", "--variants", v, "--holdout", "0", "--runs", "5", one)
+	if code != exitOK || !strings.Contains(out, "no held-out set") && !strings.Contains(out, "Keep the current") {
+		t.Fatalf("--holdout 0 should run: %d\n%s", code, out)
 	}
 }

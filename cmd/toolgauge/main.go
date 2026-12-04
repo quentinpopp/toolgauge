@@ -12,13 +12,10 @@ import (
 	"time"
 
 	"github.com/quentinpopp/toolgauge/internal/provider"
-	"github.com/quentinpopp/toolgauge/internal/provider/cache"
-	"github.com/quentinpopp/toolgauge/internal/provider/cohere"
-	"github.com/quentinpopp/toolgauge/internal/provider/limit"
-	"github.com/quentinpopp/toolgauge/internal/provider/mock"
 	"github.com/quentinpopp/toolgauge/internal/report"
 	"github.com/quentinpopp/toolgauge/internal/runner"
 	"github.com/quentinpopp/toolgauge/internal/spec"
+	"github.com/quentinpopp/toolgauge/internal/tune"
 )
 
 // Exit codes. CI treats 1 as "quality got worse" and 2 as "toolgauge or its
@@ -36,6 +33,7 @@ const usage = `toolgauge tests whether AI agents use their tools correctly.
 Usage:
   toolgauge validate <suite.yaml>
   toolgauge run [flags] <suite.yaml>
+  toolgauge tune --variants <variants.yaml> [flags] <suite.yaml>
   toolgauge compare [flags] <baseline.json> <current.json>
   toolgauge version
 
@@ -60,6 +58,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdValidate(args[1:], stdout, stderr)
 	case "run":
 		err = cmdRun(ctx, args[1:], stdout, stderr)
+	case "tune":
+		err = cmdTune(ctx, args[1:], stdout, stderr)
 	case "compare":
 		code, err = cmdCompare(args[1:], stdout, stderr)
 	case "version":
@@ -98,38 +98,18 @@ func cmdValidate(args []string, stdout, stderr io.Writer) error {
 func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var (
-		cfg          runner.Config
-		providerName = fs.String("provider", "mock", "model provider: mock or cohere")
-		descriptions = fs.String("descriptions", "", "YAML file mapping tool names to alternative descriptions")
-		out          = fs.String("out", "", "write the full report as JSON to this file")
-		rateLimit    = fs.Float64("rate-limit", -1, "max requests per minute (default: 20 for cohere, none for mock; 0 disables)")
-		maxRequests  = fs.Int("max-requests", 0, "stop after this many API requests, retries included (0: no limit)")
-		cacheDir     = fs.String("cache-dir", ".toolgauge-cache", "cache responses of real providers here")
-		noCache      = fs.Bool("no-cache", false, "always call the provider, ignoring the cache")
-		mockCfg      = mock.DefaultConfig()
-	)
-	fs.StringVar(&cfg.Model, "model", "", "model name passed to the provider")
-	fs.IntVar(&cfg.Runs, "runs", 20, "repetitions per scenario")
-	fs.IntVar(&cfg.Concurrency, "concurrency", 8, "parallel requests")
-	fs.DurationVar(&cfg.Timeout, "timeout", 60*time.Second, "timeout per attempt")
-	fs.IntVar(&cfg.MaxRetries, "retries", 3, "retries for retryable errors and timeouts")
-	fs.Uint64Var(&cfg.Seed, "seed", 1, "seed for reproducible runs")
-	fs.Float64Var(&mockCfg.Temperature, "mock-temperature", mockCfg.Temperature, "mock: softmax temperature")
-	fs.Float64Var(&mockCfg.ArgErrorRate, "mock-arg-error-rate", mockCfg.ArgErrorRate, "mock: chance each argument is wrong")
-	fs.Float64Var(&mockCfg.FailureRate, "mock-failure-rate", mockCfg.FailureRate, "mock: chance a request fails transiently")
-	fs.DurationVar(&mockCfg.Latency, "mock-latency", 0, "mock: simulated latency per request")
+	var pf providerFlags
+	pf.register(fs, 20)
+	descriptions := fs.String("descriptions", "", "YAML file mapping tool names to alternative descriptions")
+	out := fs.String("out", "", "write the full report as JSON to this file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return errors.New("run needs exactly one suite file")
 	}
-	if err := cfg.Validate(); err != nil {
+	if err := pf.validate(); err != nil {
 		return err
-	}
-	if *maxRequests < 0 {
-		return errors.New("max-requests must not be negative")
 	}
 	s, err := spec.Load(fs.Arg(0))
 	if err != nil {
@@ -144,53 +124,15 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 			return err
 		}
 	}
-
-	// The provider stack, from the outside in: cache, then rate limit and
-	// budget, then the API. Cached answers skip the limits and cost nothing.
-	var base provider.Provider
-	perMinute := *rateLimit
-	switch *providerName {
-	case "mock":
-		base = mock.New(mockCfg)
-		if perMinute < 0 {
-			perMinute = 0
-		}
-	case "cohere":
-		c, err := cohere.New(cohere.Config{APIKey: os.Getenv("COHERE_API_KEY")})
-		if err != nil {
-			return err
-		}
-		base = c
-		if cfg.Model == "" {
-			cfg.Model = cohere.DefaultModel
-		}
-		if perMinute < 0 {
-			perMinute = 20 // Cohere's trial limit for chat models
-		}
-	default:
-		return fmt.Errorf("unknown provider %q (available: mock, cohere)", *providerName)
-	}
-	limited := limit.Wrap(base, perMinute, *maxRequests)
-	var p provider.Provider = limited
-	var cached *cache.Provider
-	if *providerName != "mock" && !*noCache && *cacheDir != "" {
-		if cached, err = cache.Wrap(limited, *cacheDir); err != nil {
-			return err
-		}
-		p = cached
+	st, err := pf.build()
+	if err != nil {
+		return err
 	}
 
-	planned := len(s.Scenarios) * cfg.Runs
-	if *providerName != "mock" {
-		fmt.Fprintf(stdout, "%s · model %s · %d trials", p.Name(), cfg.Model, planned)
-		if perMinute > 0 {
-			fmt.Fprintf(stdout, " · at most %.0f requests/min, so up to %s if nothing is cached",
-				perMinute, (time.Duration(float64(planned) / perMinute * float64(time.Minute))).Round(time.Second))
-		}
-		fmt.Fprint(stdout, "\n\n")
-	}
+	planned := len(s.Scenarios) * st.cfg.Runs
+	st.announce(stdout, planned)
 
-	trials, runErr := runner.Run(ctx, p, s, cfg)
+	trials, runErr := runner.Run(ctx, st.p, s, st.cfg)
 	stopped := ctx.Err() != nil || errors.Is(runErr, provider.ErrBudgetExhausted)
 	if runErr != nil && !stopped {
 		return runErr
@@ -198,12 +140,9 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	// A stopped run still produces a report of the trials that finished,
 	// so tokens already paid for are not thrown away.
 	r := &report.Report{
-		Suite: s.Name, Provider: p.Name(), Model: cfg.Model, Runs: cfg.Runs,
-		Seed: cfg.Seed, CreatedAt: time.Now().UTC(), Trials: trials,
-		Incomplete: runErr != nil, Requests: limited.Sent(),
-	}
-	if cached != nil {
-		r.CacheHits, _ = cached.Stats()
+		Suite: s.Name, Provider: st.p.Name(), Model: st.cfg.Model, Runs: st.cfg.Runs,
+		Seed: st.cfg.Seed, CreatedAt: time.Now().UTC(), Trials: trials,
+		Incomplete: runErr != nil, Requests: st.limited.Sent(), CacheHits: st.cacheHits(),
 	}
 	r.Total, r.Scenarios = report.Build(trials)
 	r.AddFingerprints(s)
@@ -216,6 +155,93 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	}
 	if runErr != nil {
 		return fmt.Errorf("run stopped after %d of %d trials: %w", len(trials), planned, runErr)
+	}
+	return nil
+}
+
+func cmdTune(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("tune", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var pf providerFlags
+	pf.register(fs, 10)
+	variantsFile := fs.String("variants", "", "YAML file with the description variants to try (required)")
+	holdout := fs.Float64("holdout", 0.3, "fraction of scenarios held out to confirm the winner (0 disables)")
+	out := fs.String("out", "", "write the full result as JSON to this file")
+	var opt tune.Options
+	fs.Float64Var(&opt.Alpha, "alpha", 0.05, "significance level after Holm correction")
+	fs.Float64Var(&opt.MinDelta, "min-delta", 0.05, "ignore held-out differences smaller than this fraction")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("tune needs exactly one suite file")
+	}
+	if *variantsFile == "" {
+		return errors.New("tune needs --variants")
+	}
+	if *holdout < 0 || *holdout >= 1 {
+		return errors.New("holdout must be at least 0 and below 1")
+	}
+	if err := pf.validate(); err != nil {
+		return err
+	}
+	s, err := spec.Load(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	variants, err := tune.LoadVariants(*variantsFile)
+	if err != nil {
+		return err
+	}
+	// Fail before spending anything if a variant names a tool that is not there.
+	for _, v := range variants {
+		if _, err := s.WithDescriptions(v.Descriptions); err != nil {
+			return fmt.Errorf("variant %q: %w", v.Name, err)
+		}
+	}
+	split := tune.SplitScenarios(s, *holdout, pf.cfg.Seed)
+	if *holdout > 0 && len(split.Holdout) == 0 {
+		return errors.New("no scenarios can be held out: it takes at least two scenarios that expect the same tool; " +
+			"add scenarios or use --holdout 0 and accept that the result is not protected against overfitting")
+	}
+	st, err := pf.build()
+	if err != nil {
+		return err
+	}
+
+	planned := (len(variants) + 1) * len(s.Scenarios) * st.cfg.Runs
+	st.announce(stdout, planned)
+
+	results, runErr := tune.Evaluate(ctx, st.p, s, variants, split, st.cfg)
+	stopped := ctx.Err() != nil || errors.Is(runErr, provider.ErrBudgetExhausted)
+	if runErr != nil && !stopped {
+		return runErr
+	}
+	if len(results) == 0 {
+		return fmt.Errorf("stopped before the baseline finished: %w", runErr)
+	}
+	a := tune.Analyze(results, opt)
+	o := tune.Output{
+		Suite: s.Name, Provider: st.p.Name(), Model: st.cfg.Model, Runs: st.cfg.Runs, Seed: st.cfg.Seed,
+		Split: split, Analysis: a, Incomplete: runErr != nil,
+		Requests: st.limited.Sent(), CacheHits: st.cacheHits(),
+	}
+	fmt.Fprintf(stdout, "suite %s · provider %s · %d runs per scenario\n\n", s.Name, st.p.Name(), st.cfg.Runs)
+	if runErr != nil {
+		fmt.Fprintf(stdout, "INCOMPLETE: stopped after %d of %d variants, the rest were not run\n\n", len(results), len(variants)+1)
+	}
+	a.WriteText(stdout, split)
+	if st.real {
+		fmt.Fprintf(stdout, "\nrequests: %d sent, %d from cache\n", o.Requests, o.CacheHits)
+	}
+	if *out != "" {
+		if err := o.Save(*out); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "\nresult written to %s\n", *out)
+	}
+	if runErr != nil {
+		return fmt.Errorf("tune stopped: %w", runErr)
 	}
 	return nil
 }
