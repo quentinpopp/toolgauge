@@ -171,7 +171,8 @@ record a baseline, try a wording, and compare, all without leaving the chat.
 | `compare_reports` | Fisher + Holm comparison of two reports, `regressed: true/false` | free |
 | `tune_descriptions` | Rank several wordings with a held-out check | requests |
 
-Claude Code (this repository also ships a `.mcp.json` that does the same with `go run`):
+Claude Code (this repository also ships a `.mcp.json` that does the same with
+`go run`, which compiles on first start; for daily use, install the binary):
 
 ```bash
 claude mcp add toolgauge -- toolgauge mcp --root .
@@ -192,12 +193,14 @@ cannot change it:
 - `--max-requests 200` (default) is a budget for the whole session, retries
   included, shared by all calls. Answers from the cache do not count.
 - `--root` confines every path the agent passes (suites, reports, `save_as`)
-  to one directory, symlinks included, and reports can only be written as
-  `.json` files.
+  to one directory, symlinks included. Reports are written only as `.json`,
+  and an existing file is only replaced if it is itself a toolgauge report,
+  so `package.json` or `.mcp.json` cannot be overwritten. The response cache
+  also lives under the root.
 
 Each call returns the same text tables as the CLI plus structured JSON
 (`structuredContent`), reports progress for long runs, and stops when the
-client cancels it.
+client cancels it; a cancelled run writes no report.
 
 ## Writing a suite
 

@@ -49,6 +49,10 @@ type mcpServer struct {
 	providers []string
 	flags     providerFlags
 
+	// build makes the provider stack; tests replace it to stand in for a
+	// paid provider.
+	build func(providerFlags) (*stack, error)
+
 	mu     sync.Mutex
 	stacks map[string]*stack
 }
@@ -101,7 +105,12 @@ func cmdMCP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		srv.root, strings.Join(srv.providers, ","), *maxRequests)
 	s := &mcp.Server{Name: "toolgauge", Version: version, Instructions: mcpInstructions}
 	srv.register(s)
-	return s.Serve(ctx, stdin, stdout)
+	err = s.Serve(ctx, stdin, stdout)
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		fmt.Fprintln(stderr, "toolgauge mcp: stopped")
+		return nil // interrupted on purpose: not an error
+	}
+	return err
 }
 
 // stackFor returns the session's stack for a provider, building it on first
@@ -125,11 +134,19 @@ func (m *mcpServer) stackFor(name string) (*stack, error) {
 	}
 	f := m.flags
 	f.providerName = name
+	if f.cacheDir != "" && !filepath.IsAbs(f.cacheDir) {
+		// Relative to the project, not to wherever the client started us.
+		f.cacheDir = filepath.Join(m.root, f.cacheDir)
+	}
 	f.mock = mock.DefaultConfig()
 	if name == "mock" {
 		f.maxRequests = 0 // the budget protects money; the mock costs none
 	}
-	st, err := f.build()
+	build := m.build
+	if build == nil {
+		build = func(f providerFlags) (*stack, error) { return f.build() }
+	}
+	st, err := build(f)
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +211,12 @@ type withProgress struct {
 
 func (w *withProgress) Complete(ctx context.Context, req provider.Request) (provider.Response, error) {
 	resp, err := w.Provider.Complete(ctx, req)
+	if err != nil && (provider.IsRetryable(err) || errors.Is(err, context.DeadlineExceeded)) {
+		return resp, err // a retry follows; count the trial when it ends
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.done < w.total { // retries can exceed the plan; progress must not go backwards
+	if w.done < w.total { // a trial whose retries ran out ends with a retryable error and is not counted
 		w.done++
 		mcp.Progress(w.ctx, w.done, w.total, w.label)
 	}
@@ -227,8 +247,12 @@ func (m *mcpServer) register(s *mcp.Server) {
 		"type": "object", "additionalProperties": map[string]any{"type": "string"},
 		"description": "Replacement descriptions, tool name to new description. Tools not listed keep the suite's description. The suite file is not changed.",
 	}
-	runHints := map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false,
-		"openWorldHint": len(m.providers) > 1 || m.providers[0] != "mock"}
+	openWorld := len(m.providers) > 1 || m.providers[0] != "mock"
+	// run_suite can replace an earlier report through save_as, which is a
+	// destructive update in the protocol's sense; tune writes nothing.
+	runHints := map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false,
+		"openWorldHint": openWorld}
+	tuneHints := map[string]any{"readOnlyHint": true, "openWorldHint": openWorld}
 
 	s.Add(mcp.Tool{
 		Name:  "validate_suite",
@@ -254,7 +278,7 @@ func (m *mcpServer) register(s *mcp.Server) {
 			"runs":         runs(10),
 			"seed":         map[string]any{"type": "integer", "minimum": 0, "description": "Seed for reproducible runs (default 1)."},
 			"provider":     providerProp,
-			"save_as":      map[string]any{"type": "string", "description": "Write the report as JSON to this path (must end in .json)."},
+			"save_as":      map[string]any{"type": "string", "description": "Write the report as JSON to this path (must end in .json). An existing file is only replaced if it is a toolgauge report."},
 		}, "suite"),
 		Annotations: runHints,
 		Handler:     m.run,
@@ -296,7 +320,7 @@ func (m *mcpServer) register(s *mcp.Server) {
 			"provider":  providerProp,
 			"min_delta": map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "Smallest difference that counts (default 0.05)."},
 		}, "suite", "variants"),
-		Annotations: runHints,
+		Annotations: tuneHints,
 		Handler:     m.tune,
 	})
 }
@@ -376,6 +400,9 @@ func (m *mcpServer) run(ctx context.Context, raw json.RawMessage) (mcp.Result, e
 		if out, err = m.path(a.SaveAs, true); err != nil {
 			return mcp.Result{}, err
 		}
+		if err := replaceableReport(out); err != nil {
+			return mcp.Result{}, err
+		}
 	}
 	st, err := m.stackFor(a.Provider)
 	if err != nil {
@@ -395,7 +422,13 @@ func (m *mcpServer) run(ctx context.Context, raw json.RawMessage) (mcp.Result, e
 		fmt.Fprintf(&b, "INCOMPLETE: stopped after %d of %d trials (%v)\n\n", len(trials), planned, runErr)
 	}
 	r.WriteText(&b)
-	if out != "" {
+	switch {
+	case out == "":
+	case ctx.Err() != nil:
+		// A cancelled call gets no answer, so nobody would learn that a file
+		// was written; an incomplete baseline in its place would mislead.
+		fmt.Fprintf(&b, "\nreport not written to %s: the call was cancelled\n", a.SaveAs)
+	default:
 		if err := r.Save(out); err != nil {
 			return mcp.Result{}, err
 		}
@@ -572,4 +605,18 @@ func runConfig(st *stack, runs int, seed *uint64) runner.Config {
 		cfg.Seed = *seed
 	}
 	return cfg
+}
+
+// replaceableReport refuses to overwrite a file that is not a toolgauge
+// report. Restricting save_as to .json is not enough on its own: package.json,
+// tsconfig.json and .mcp.json are JSON too, and the model picks the name.
+func replaceableReport(path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	r, err := report.Load(path)
+	if err != nil || r.Suite == "" {
+		return fmt.Errorf("refusing to overwrite %s: it exists and is not a toolgauge report", filepath.Base(path))
+	}
+	return nil
 }

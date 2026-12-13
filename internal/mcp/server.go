@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
 )
 
@@ -225,9 +226,9 @@ func (ss *session) notification(m message) {
 		return
 	}
 	ss.mu.Lock()
-	cancel := ss.inflight[string(p.RequestID)]
+	cancel := ss.inflight[idKey(p.RequestID)]
 	if cancel != nil {
-		ss.cancelled[string(p.RequestID)] = true
+		ss.cancelled[idKey(p.RequestID)] = true
 	}
 	ss.mu.Unlock()
 	if cancel != nil {
@@ -255,7 +256,7 @@ func (ss *session) call(ctx context.Context, m message) {
 	if len(p.Arguments) == 0 || string(p.Arguments) == "null" {
 		p.Arguments = json.RawMessage("{}")
 	}
-	key := string(m.ID)
+	key := idKey(m.ID)
 	cctx, cancel := context.WithCancel(ctx)
 	if len(p.Meta.ProgressToken) > 0 {
 		cctx = context.WithValue(cctx, progressKey{}, progressSink{ss: ss, token: p.Meta.ProgressToken})
@@ -284,6 +285,9 @@ func (ss *session) call(ctx context.Context, m message) {
 			"isError": res.IsError,
 		}
 		if res.Structured != nil {
+			// The text block carries a readable table rather than this JSON
+			// serialised, which the spec suggests for old clients: the model
+			// reads the table better, and both carry the same result.
 			out["structuredContent"] = res.Structured
 		}
 		ss.reply(m.ID, out)
@@ -354,4 +358,20 @@ func DecodeArgs(args json.RawMessage, v any) error {
 		return fmt.Errorf("invalid arguments: %w", err)
 	}
 	return nil
+}
+
+// idKey identifies a request ID independent of how it is written, so a
+// cancellation that writes 1 as 1.0 or adds spaces still finds the request.
+func idKey(raw json.RawMessage) string {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "raw:" + string(raw)
+	}
+	switch v := v.(type) {
+	case string:
+		return "s:" + v
+	case float64:
+		return "n:" + strconv.FormatFloat(v, 'g', -1, 64)
+	}
+	return "raw:" + string(bytes.TrimSpace(raw))
 }

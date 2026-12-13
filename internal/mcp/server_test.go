@@ -214,3 +214,16 @@ func TestEndOfInputCancelsRunningCalls(t *testing.T) {
 		t.Fatal("Serve did not return after the input closed")
 	}
 }
+
+func TestCancelMatchesIDWrittenDifferently(t *testing.T) {
+	c := start(t, testServer())
+	c.send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"slow"}}`)
+	c.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7.0}}`)
+	c.send(`{"jsonrpc":"2.0","id":8,"method":"ping"}`)
+	if m := c.recv(); m["id"] != 8.0 {
+		t.Errorf("7.0 must cancel request 7, got %v", m)
+	}
+	if idKey([]byte(`"7"`)) == idKey([]byte(`7`)) {
+		t.Error("string and number ids must stay distinct")
+	}
+}

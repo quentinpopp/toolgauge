@@ -274,16 +274,26 @@ exposes the four commands as MCP tools over stdio.
   per-call limit does nothing against an agent that calls fifty times. The
   default is the mock provider only.
 - **Paths are confined to a root,** after resolving symlinks, and reports
-  are written only as `.json`, so a confused or manipulated agent cannot use
-  `save_as` to overwrite source files or read files elsewhere.
+  are written only as `.json`. That alone was not enough: the first version
+  let `save_as: package.json` replace the project's package file, because it
+  is JSON too. An existing file is now only replaced if it loads as a
+  toolgauge report, and `run_suite` declares `destructiveHint: true`, since
+  replacing an earlier report is still a destructive update.
 - **Errors are tool results, not protocol errors.** A bad argument comes
   back as `isError` with the message, which the model reads and corrects;
   arguments are decoded strictly, so `sav_as` is an error rather than a
   silently ignored field.
 - **Calls run concurrently and can be cancelled.** A long run does not block
-  `ping`, a cancelled request stops sending requests (finished trials are
-  kept, as in the CLI) and gets no answer, as the protocol requires.
-  Progress is reported per finished request when the client asks for it.
+  `ping`, and a cancelled request stops sending requests and gets no answer,
+  as the protocol requires. Unlike the CLI, it also writes no report: the
+  caller never learns that a file appeared, and an incomplete report saved
+  as a baseline would mislead later comparisons. When the input simply ends,
+  running calls are stopped but still answered. Progress counts finished
+  trials, not requests, so retries do not push it to 100% early.
+- **Text for the model, JSON for programs.** The spec suggests repeating
+  `structuredContent` as JSON in the text block for older clients. toolgauge
+  sends the readable tables there instead, because the model reasons better
+  over them; the structured result carries the same numbers.
 - **No SDK.** The protocol subset a tool server needs (handshake, list,
   call, cancel, progress) is under 400 lines of JSON-RPC in `internal/mcp`,
   tested on its own and checked against the official MCP Inspector. That

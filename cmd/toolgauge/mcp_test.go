@@ -4,14 +4,20 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/quentinpopp/toolgauge/internal/mcp"
+	"github.com/quentinpopp/toolgauge/internal/provider"
+	"github.com/quentinpopp/toolgauge/internal/provider/cache"
+	"github.com/quentinpopp/toolgauge/internal/provider/limit"
+	"github.com/quentinpopp/toolgauge/internal/runner"
 	"github.com/quentinpopp/toolgauge/internal/spec"
 	"github.com/quentinpopp/toolgauge/internal/tune"
 )
@@ -207,5 +213,155 @@ func TestMCPCommandFlags(t *testing.T) {
 		if err := cmdMCP(context.Background(), args, strings.NewReader(""), io.Discard, io.Discard); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+func TestMCPSaveAsOnlyReplacesReports(t *testing.T) {
+	m, root := mcpRoot(t)
+	pkg := `{"name":"app","scripts":{"build":"go build"}}`
+	for _, name := range []string{"package.json", ".mcp.json"} {
+		os.WriteFile(filepath.Join(root, name), []byte(pkg), 0o644)
+		res, err := call(t, m.run, map[string]any{"suite": "suite.yaml", "runs": 1, "save_as": name})
+		if err == nil || !strings.Contains(err.Error(), "not a toolgauge report") {
+			t.Errorf("%s: got %v %+v", name, err, res)
+		}
+		if data, _ := os.ReadFile(filepath.Join(root, name)); string(data) != pkg {
+			t.Errorf("%s was changed: %s", name, data)
+		}
+	}
+	// An earlier report may be replaced, and a new file may be created.
+	for i := 0; i < 2; i++ {
+		if _, err := call(t, m.run, map[string]any{"suite": "suite.yaml", "runs": 1, "save_as": "base.json"}); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+}
+
+func TestMCPCancelledRunWritesNothing(t *testing.T) {
+	m, root := mcpRoot(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	raw, _ := json.Marshal(map[string]any{"suite": "suite.yaml", "save_as": "base.json"})
+	res, err := m.run(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "base.json")); err == nil {
+		t.Error("a cancelled run wrote its report")
+	}
+	if !strings.Contains(res.Text, "not written") {
+		t.Errorf("text:\n%s", res.Text)
+	}
+}
+
+// paid is a fake paid provider: it answers like a perfect model and counts
+// the requests that reach it.
+type paid struct{ calls atomic.Int64 }
+
+func (p *paid) Name() string { return "paid" }
+
+func (p *paid) Complete(_ context.Context, req provider.Request) (provider.Response, error) {
+	p.calls.Add(1)
+	if req.Oracle == nil {
+		return provider.Response{Text: "ok"}, nil
+	}
+	return provider.Response{ToolCalls: []provider.ToolCall{*req.Oracle}}, nil
+}
+
+func TestMCPBudgetIsSharedAcrossCalls(t *testing.T) {
+	m, root := mcpRoot(t)
+	m.providers = []string{"paid"}
+	api := &paid{}
+	m.build = func(f providerFlags) (*stack, error) {
+		lim := limit.Wrap(api, 0, 15)
+		c, err := cache.Wrap(lim, filepath.Join(root, "cache"))
+		if err != nil {
+			return nil, err
+		}
+		return &stack{p: c, limited: lim, cached: c, cfg: f.cfg, real: true}, nil
+	}
+	m.flags.maxRequests = 15
+	// 10 scenarios x 1 run: the first call fits the budget of 15.
+	first, err := call(t, m.run, map[string]any{"suite": "suite.yaml", "runs": 1})
+	if err != nil || first.Structured.(map[string]any)["incomplete"] != false {
+		t.Fatalf("first call: %v %v", err, first.Text)
+	}
+	// Another seed: 10 new requests, only 5 left.
+	second, err := call(t, m.run, map[string]any{"suite": "suite.yaml", "runs": 1, "seed": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Structured.(map[string]any)["incomplete"] != true || !strings.Contains(second.Text, "15 of 15 requests used") {
+		t.Errorf("second call must stop at the session budget:\n%s", second.Text)
+	}
+	if n := api.calls.Load(); n != 15 {
+		t.Errorf("API saw %d requests, budget is 15", n)
+	}
+	// The first call again: all from cache, so the spent budget does not matter.
+	third, err := call(t, m.run, map[string]any{"suite": "suite.yaml", "runs": 1})
+	if err != nil || third.Structured.(map[string]any)["incomplete"] != false || api.calls.Load() != 15 {
+		t.Errorf("cached rerun: %v, API calls %d\n%s", err, api.calls.Load(), third.Text)
+	}
+}
+
+func TestMCPCacheDirIsUnderRoot(t *testing.T) {
+	m, root := mcpRoot(t)
+	t.Setenv("COHERE_API_KEY", "test-key-not-used")
+	m.providers = []string{"cohere"}
+	m.flags.cacheDir = ".toolgauge-cache"
+	if _, err := m.stackFor("cohere"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".toolgauge-cache")); err != nil {
+		t.Errorf("cache not created under the root: %v", err)
+	}
+}
+
+func TestMCPInterruptIsNotAnError(t *testing.T) {
+	_, root := mcpRoot(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	inR, inW := io.Pipe() // input that never ends, like an idle client
+	defer inW.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmdMCP(ctx, []string{"--root", root}, inR, io.Discard, io.Discard) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("interrupt returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop on interrupt")
+	}
+}
+
+// flaky fails every other request with a retryable error. With one worker,
+// that is the first attempt of every trial.
+type flaky struct {
+	paid
+	n atomic.Int64
+}
+
+func (f *flaky) Complete(ctx context.Context, req provider.Request) (provider.Response, error) {
+	if f.n.Add(1)%2 == 1 {
+		return provider.Response{}, provider.Retryable(errors.New("503"))
+	}
+	return f.paid.Complete(ctx, req)
+}
+
+func TestProgressCountsTrialsNotRetries(t *testing.T) {
+	m, _ := mcpRoot(t)
+	s, err := m.loadSuite("suite.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &withProgress{Provider: &flaky{}, ctx: context.Background(), total: 1000}
+	// Every trial fails once and then succeeds.
+	trials, err := runner.Run(context.Background(), w, s, runner.Config{Runs: 3, Concurrency: 1, MaxRetries: 2, BaseBackoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.done != float64(len(trials)) {
+		t.Errorf("progress counted %v, want one per trial (%d)", w.done, len(trials))
 	}
 }
