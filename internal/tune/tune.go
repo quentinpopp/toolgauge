@@ -62,29 +62,43 @@ func ParseVariants(data []byte) ([]Variant, error) {
 	}
 	m := doc.Content[0]
 	var out []Variant
-	seen := map[string]bool{}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		name := m.Content[i].Value
-		switch {
-		case name == BaselineName:
-			return nil, fmt.Errorf("variants: %q is reserved for the unchanged suite", BaselineName)
-		case seen[name]:
-			return nil, fmt.Errorf("variants: %q is defined twice", name)
-		}
-		seen[name] = true
 		var d map[string]string
 		if err := m.Content[i+1].Decode(&d); err != nil {
 			return nil, fmt.Errorf("variants: %q must map tool names to descriptions: %w", name, err)
 		}
-		if len(d) == 0 {
-			return nil, fmt.Errorf("variants: %q changes no descriptions", name)
-		}
 		out = append(out, Variant{Name: name, Descriptions: d})
 	}
-	if len(out) == 0 {
-		return nil, errors.New("variants: the file defines no variants")
+	if err := CheckVariants(out); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// CheckVariants rejects variant lists that cannot be compared: none at all,
+// a variant named like the baseline, duplicate or empty names, and variants
+// that change nothing. Tool names are checked against the suite by
+// spec.Suite.WithDescriptions.
+func CheckVariants(vs []Variant) error {
+	if len(vs) == 0 {
+		return errors.New("variants: no variants defined")
+	}
+	seen := map[string]bool{}
+	for _, v := range vs {
+		switch {
+		case v.Name == "":
+			return errors.New("variants: a variant has no name")
+		case v.Name == BaselineName:
+			return fmt.Errorf("variants: %q is reserved for the unchanged suite", BaselineName)
+		case seen[v.Name]:
+			return fmt.Errorf("variants: %q is defined twice", v.Name)
+		case len(v.Descriptions) == 0:
+			return fmt.Errorf("variants: %q changes no descriptions", v.Name)
+		}
+		seen[v.Name] = true
+	}
+	return nil
 }
 
 // Split divides scenario IDs into a training and a held-out set.

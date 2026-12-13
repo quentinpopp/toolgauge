@@ -31,6 +31,7 @@ suite.yaml ──► spec ──► runner ──► provider (mock | cohere | �
 | `stats` | Wilson interval, Fisher exact test, Holm correction |
 | `report` | Summaries, JSON baseline, comparison |
 | `tune` | Variants of tool descriptions, train/held-out split, ranking and confirmation |
+| `mcp` | Minimal MCP server (JSON-RPC over stdio): handshake, tools, cancellation, progress |
 
 Dependencies point in one direction only, and everything a
 provider needs to know is in `provider.Request`, so adding a provider does not
@@ -255,6 +256,52 @@ when the held-out set has fewer than 30 trials per variant. It also
 tests wordings you supply; it does not propose new ones. Generating
 candidates with a model is a natural next step, and would make the split
 matter even more.
+
+### MCP server: the agent measures, the human sets the limits
+
+Tool descriptions are increasingly written and edited by coding agents. An
+agent that can run toolgauge itself can check a wording before proposing it,
+instead of the human finding the regression in CI later. `toolgauge mcp`
+exposes the four commands as MCP tools over stdio.
+
+- **Descriptions inline, not as files.** `run_suite` and `tune_descriptions`
+  take replacement descriptions as arguments, so trying a wording does not
+  mean editing the suite. The suite stays the reference.
+- **Limits belong to the human.** Which providers may be used, the request
+  budget and the directory the agent may read and write are server flags,
+  not tool arguments. A model that can raise its own budget does not have a
+  budget. The budget is per session and shared by all calls, because a
+  per-call limit does nothing against an agent that calls fifty times. The
+  default is the mock provider only.
+- **Paths are confined to a root,** after resolving symlinks, and reports
+  are written only as `.json`. That alone was not enough: the first version
+  let `save_as: package.json` replace the project's package file, because it
+  is JSON too. An existing file is now only replaced if it loads as a
+  toolgauge report, and `run_suite` declares `destructiveHint: true`, since
+  replacing an earlier report is still a destructive update.
+- **Errors are tool results, not protocol errors.** A bad argument comes
+  back as `isError` with the message, which the model reads and corrects;
+  arguments are decoded strictly, so `sav_as` is an error rather than a
+  silently ignored field.
+- **Calls run concurrently and can be cancelled.** A long run does not block
+  `ping`, and a cancelled request stops sending requests and gets no answer,
+  as the protocol requires. Unlike the CLI, it also writes no report: the
+  caller never learns that a file appeared, and an incomplete report saved
+  as a baseline would mislead later comparisons. When the input simply ends,
+  running calls are stopped but still answered. Progress counts finished
+  trials, not requests, so retries do not push it to 100% early.
+- **Text for the model, JSON for programs.** The spec suggests repeating
+  `structuredContent` as JSON in the text block for older clients. toolgauge
+  sends the readable tables there instead, because the model reasons better
+  over them; the structured result carries the same numbers.
+- **No SDK.** The protocol subset a tool server needs (handshake, list,
+  call, cancel, progress) is under 400 lines of JSON-RPC in `internal/mcp`,
+  tested on its own and checked against the official MCP Inspector. That
+  keeps the module at one dependency.
+
+*Limitation:* clients often time out tool calls after a few minutes. With a
+paid provider at 20 requests per minute, keep `runs` small per call or raise
+the client's tool timeout.
 
 ## Not in scope (yet)
 
