@@ -156,6 +156,49 @@ suite, that means half of them are held out whatever `--holdout` says; the
 split line prints the actual share. Add scenarios to get closer to the
 requested fraction.
 
+## Using toolgauge from a coding agent (MCP)
+
+`toolgauge mcp` runs toolgauge as a [Model Context Protocol](https://modelcontextprotocol.io)
+server, so an agent such as Claude Code or Cursor can measure its own edits
+to tool descriptions instead of guessing. Ask it to "make the `search_issues`
+description clearer, but prove it did not make anything worse", and it can
+record a baseline, try a wording, and compare, all without leaving the chat.
+
+| Tool | What it does | Cost |
+|---|---|---|
+| `validate_suite` | Check a suite and list its tools and scenarios | free |
+| `run_suite` | Run a suite, optionally with replacement `descriptions` and `save_as` a report | requests |
+| `compare_reports` | Fisher + Holm comparison of two reports, `regressed: true/false` | free |
+| `tune_descriptions` | Rank several wordings with a held-out check | requests |
+
+Claude Code (this repository also ships a `.mcp.json` that does the same with `go run`):
+
+```bash
+claude mcp add toolgauge -- toolgauge mcp --root .
+```
+
+Cursor and other clients take the usual JSON configuration:
+
+```json
+{ "mcpServers": { "toolgauge": { "command": "toolgauge", "args": ["mcp", "--root", "."] } } }
+```
+
+The person starting the server decides what the agent may spend; the agent
+cannot change it:
+
+- `--providers mock` (default) allows only the free mock provider. Add
+  `cohere` (`--providers mock,cohere`, with `COHERE_API_KEY` set) to let the
+  agent call a real model.
+- `--max-requests 200` (default) is a budget for the whole session, retries
+  included, shared by all calls. Answers from the cache do not count.
+- `--root` confines every path the agent passes (suites, reports, `save_as`)
+  to one directory, symlinks included, and reports can only be written as
+  `.json` files.
+
+Each call returns the same text tables as the CLI plus structured JSON
+(`structuredContent`), reports progress for long runs, and stops when the
+client cancels it.
+
 ## Writing a suite
 
 ```yaml
@@ -205,6 +248,7 @@ names or matchers are all reported at once.
 | `toolgauge run [flags] <suite>` | Run every scenario `--runs` times (default 20) with `--concurrency` parallel requests, retries with backoff for transient errors and timeouts, and an optional `--out` JSON report |
 | `toolgauge compare <baseline> <current>` | Per-scenario significance test; exit code 1 on regression |
 | `toolgauge tune --variants <file> [flags] <suite>` | Rank alternative tool descriptions on training scenarios and confirm the winner on held-out ones |
+| `toolgauge mcp [flags]` | Serve validate, run, compare and tune as MCP tools on stdio |
 
 `run --descriptions <file>` swaps in alternative tool descriptions without
 copying the suite, which is how you compare wordings.
@@ -227,6 +271,7 @@ with Cohere.
 - [x] Pass rates with Wilson intervals, Fisher + Holm regression test
 - [x] Cohere provider (Chat API v2 with tools), with pacing, response cache and request budget
 - [x] Description tuning: rank several wordings, with a held-out set against overfitting
+- [x] MCP server, so coding agents can test their own description changes
 - [ ] Multi-step scenarios checked against the end state of a mock API
 - [ ] Anthropic and OpenAI providers
 - [ ] Markdown report for pull request comments, GitHub Action

@@ -52,3 +52,11 @@ jobs:
           ./toolgauge tune --variants examples/github-issues/variants.yaml \
             --out tune.json examples/github-issues/suite.yaml
           grep -q '"best_on_train"' tune.json
+      - name: MCP server answers over stdio
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"validate_suite","arguments":{"suite":"examples/github-issues/suite.yaml"}}}' \
+            | ./toolgauge mcp > mcp.out
+          grep -q '"protocolVersion":"2025-06-18"' mcp.out
+          grep -q 'ok: github-issues' mcp.out

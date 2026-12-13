@@ -35,6 +35,7 @@ Usage:
   toolgauge run [flags] <suite.yaml>
   toolgauge tune --variants <variants.yaml> [flags] <suite.yaml>
   toolgauge compare [flags] <baseline.json> <current.json>
+  toolgauge mcp [flags]          serve the commands as an MCP server on stdio
   toolgauge version
 
 Run "toolgauge <command> -h" for the flags of a command.
@@ -58,6 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = cmdValidate(args[1:], stdout, stderr)
 	case "run":
 		err = cmdRun(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		err = cmdMCP(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "tune":
 		err = cmdTune(ctx, args[1:], stdout, stderr)
 	case "compare":
@@ -139,13 +142,7 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	}
 	// A stopped run still produces a report of the trials that finished,
 	// so tokens already paid for are not thrown away.
-	r := &report.Report{
-		Suite: s.Name, Provider: st.p.Name(), Model: st.cfg.Model, Runs: st.cfg.Runs,
-		Seed: st.cfg.Seed, CreatedAt: time.Now().UTC(), Trials: trials,
-		Incomplete: runErr != nil, Requests: st.limited.Sent(), CacheHits: st.cacheHits(),
-	}
-	r.Total, r.Scenarios = report.Build(trials)
-	r.AddFingerprints(s)
+	r := newReport(s, st, st.cfg, trials, runErr)
 	r.WriteText(stdout)
 	if *out != "" {
 		if err := r.Save(*out); err != nil {
@@ -281,4 +278,16 @@ func cmdCompare(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	fmt.Fprintln(stdout, "\nno regression")
 	return exitOK, nil
+}
+
+// newReport builds the report of a run, complete or not.
+func newReport(s *spec.Suite, st *stack, cfg runner.Config, trials []runner.Trial, runErr error) *report.Report {
+	r := &report.Report{
+		Suite: s.Name, Provider: st.p.Name(), Model: cfg.Model, Runs: cfg.Runs,
+		Seed: cfg.Seed, CreatedAt: time.Now().UTC(), Trials: trials,
+		Incomplete: runErr != nil, Requests: st.limited.Sent(), CacheHits: st.cacheHits(),
+	}
+	r.Total, r.Scenarios = report.Build(trials)
+	r.AddFingerprints(s)
+	return r
 }

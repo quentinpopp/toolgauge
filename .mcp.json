@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "toolgauge": {
+      "command": "go",
+      "args": ["run", "./cmd/toolgauge", "mcp", "--root", "."]
+    }
+  }
+}
