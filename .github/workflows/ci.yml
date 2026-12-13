@@ -47,3 +47,8 @@ jobs:
           code=$?
           set -e
           test "$code" -eq 1
+      - name: Tuning ranks the example variants
+        run: |
+          ./toolgauge tune --variants examples/github-issues/variants.yaml \
+            --out tune.json examples/github-issues/suite.yaml
+          grep -q '"best_on_train"' tune.json

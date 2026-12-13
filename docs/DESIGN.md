@@ -30,6 +30,7 @@ suite.yaml ──► spec ──► runner ──► provider (mock | cohere | �
 | `grader` | One response against one expectation, failure by cause |
 | `stats` | Wilson interval, Fisher exact test, Holm correction |
 | `report` | Summaries, JSON baseline, comparison |
+| `tune` | Variants of tool descriptions, train/held-out split, ranking and confirmation |
 
 Dependencies point in one direction only, and everything a
 provider needs to know is in `provider.Request`, so adding a provider does not
@@ -200,6 +201,60 @@ as a JSON string; if the model produces invalid JSON there, the call is kept
 with no arguments so the grader reports `bad_args`. That is a model error,
 not a transport error, and must not be retried away. Token counts use
 `billed_units`, which is what the account is charged.
+
+### Tuning descriptions without fooling yourself
+
+`tune` runs the unchanged suite and each variant of the tool descriptions and
+reports which wording is best. The hard part is not running it but not
+believing it too much. If you try ten wordings on the same scenarios and pick
+the highest score, the winner is partly the best wording and partly the
+luckiest draw, and its score on those scenarios overstates how it will do on
+new ones. Three decisions follow from that:
+
+- **Rank on one set, confirm on another.** Scenarios are split into a
+  training set, used only to pick a candidate, and a held-out set, used only
+  to test it. The confirmation test is the same one-sided Fisher test as in
+  `compare`, against the baseline.
+- **Correct for the number of variants.** Each variant is another try, so the
+  p-values of the held-out tests are Holm-corrected across all variants. A
+  test (`TestAnalyzeHolmCorrectsAcrossVariants`) pins this down: 20 variants,
+  each with the same result that is significant on its own (p = 0.035), must
+  all come out as "same", while the identical numbers with one variant come
+  out as "better".
+- **A candidate has to win by a margin.** A variant only counts as the best
+  on the training set if it beats the baseline by `--min-delta` (default 5
+  pp). A first version reported a +2 pp difference as a gain, which at a few
+  dozen trials is noise. Ties go to the baseline: the safe answer to "should
+  I change anything?" is no.
+
+The split is stratified. Scenarios are grouped by the tool they expect (cases
+where no tool is the right answer are a group of their own) and every group
+is split separately, so the held-out set tests the same tools the training
+set ranks. A purely random split of ten scenarios can easily leave a tool
+without any held-out case. A group with a single scenario stays in training,
+because a lone scenario cannot be both, and a group with two or more always
+keeps at least one scenario on each side. Small groups therefore round up:
+with two scenarios per tool, half are held out whatever `--holdout` asks for.
+`tune` prints the actual share rather than hiding the difference. Within a group the choice depends
+only on the scenario ID and the seed, so adding scenarios elsewhere does not
+move existing ones across the split.
+
+Every variant is run on all scenarios with the same seed. If a run is stopped
+by cancellation or by the request budget, only the variants that finished are
+reported; a half-run variant is dropped because its pass rate is not
+comparable with the others. The recommendation is withdrawn in that case: a
+first version still said "keep the current descriptions" when only the
+baseline had run, a conclusion about variants that were never tried.
+
+*Limitations.* With few scenarios the held-out set is small, and a "same"
+verdict there means "not shown to differ", not "equal". The test pools the
+trials of the held-out scenarios, so "confirmed" means better on those
+scenarios; how far that carries over to requests not in the suite depends on
+how representative they are, which no test on five scenarios can settle. `tune` prints a note
+when the held-out set has fewer than 30 trials per variant. It also
+tests wordings you supply; it does not propose new ones. Generating
+candidates with a model is a natural next step, and would make the split
+matter even more.
 
 ## Not in scope (yet)
 
