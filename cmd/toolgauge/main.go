@@ -221,6 +221,9 @@ func cmdTune(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return fmt.Errorf("stopped before the baseline finished: %w", runErr)
 	}
 	a := tune.Analyze(results, opt)
+	if runErr != nil {
+		a.MarkIncomplete(len(results), len(variants)+1)
+	}
 	o := tune.Output{
 		Suite: s.Name, Provider: st.p.Name(), Model: st.cfg.Model, Runs: st.cfg.Runs, Seed: st.cfg.Seed,
 		Split: split, Analysis: a, Incomplete: runErr != nil,
@@ -228,7 +231,8 @@ func cmdTune(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 	fmt.Fprintf(stdout, "suite %s · provider %s · %d runs per scenario\n\n", s.Name, st.p.Name(), st.cfg.Runs)
 	if runErr != nil {
-		fmt.Fprintf(stdout, "INCOMPLETE: stopped after %d of %d variants, the rest were not run\n\n", len(results), len(variants)+1)
+		fmt.Fprintf(stdout, "INCOMPLETE: stopped after %d of %d runs (baseline included), the rest were not run\n\n",
+			len(results), len(variants)+1)
 	}
 	a.WriteText(stdout, split)
 	if st.real {

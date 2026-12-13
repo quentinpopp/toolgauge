@@ -61,6 +61,19 @@ type Analysis struct {
 	// scenarios confirm that it is better.
 	Confirmed      bool   `json:"confirmed"`
 	Recommendation string `json:"recommendation"`
+	// Incomplete is set by MarkIncomplete when not every variant was run.
+	Incomplete bool `json:"incomplete,omitempty"`
+}
+
+// MarkIncomplete records that the run stopped after ran of total runs
+// (baseline included). A ranking of the variants that did run says nothing
+// about the ones that did not, so the recommendation is withdrawn.
+func (a *Analysis) MarkIncomplete(ran, total int) {
+	a.Incomplete = true
+	a.Confirmed = false
+	a.Recommendation = fmt.Sprintf("Stopped after %d of %d runs (%d of %d variants evaluated). No recommendation: "+
+		"the variants that were not run could change the result. Run again to finish; cached answers are not "+
+		"sent again.", ran, total, max(ran-1, 0), total-1)
 }
 
 // Analyze compares every variant with the first result, the baseline.
@@ -127,8 +140,12 @@ func recommend(rows []Row, best int, minDelta float64) string {
 	r := rows[best]
 	switch {
 	case best == 0:
-		return fmt.Sprintf("No variant beat the baseline by at least %.0f pp on the training scenarios. "+
+		s := fmt.Sprintf("No variant beat the baseline by at least %.0f pp on the training scenarios. "+
 			"Keep the current descriptions.", minDelta*100)
+		if r.Holdout.Trials == 0 {
+			s += " There is no held-out set, so this ranking is not protected against overfitting."
+		}
+		return s
 	case r.Verdict == NoHoldout:
 		return fmt.Sprintf("%s is best on the training scenarios (%+.0f pp), but there is no held-out set, "+
 			"so nothing protects this result against overfitting.", r.Variant.Name, r.TrainDelta*100)
@@ -149,8 +166,10 @@ const minHoldoutTrials = 30
 // WriteText prints the split, one row per variant and the recommendation.
 func (a Analysis) WriteText(w io.Writer, sp Split) {
 	fmt.Fprintf(w, "scenarios: %d for ranking, %d held out for confirmation", len(sp.Train), len(sp.Holdout))
-	if len(sp.Holdout) > 0 {
-		fmt.Fprintf(w, " (%s)", join(sp.Holdout))
+	if n := len(sp.Train) + len(sp.Holdout); len(sp.Holdout) > 0 {
+		// Small groups round up (one scenario per side at least), so the
+		// actual fraction can differ from --holdout.
+		fmt.Fprintf(w, ", %.0f%% (%s)", 100*float64(len(sp.Holdout))/float64(n), join(sp.Holdout))
 	}
 	fmt.Fprint(w, "\n\n")
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -164,11 +183,18 @@ func (a Analysis) WriteText(w io.Writer, sp Split) {
 		if r.TrainOnly {
 			verdict += " (train gain only)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%+.0f pp\t%s\t%+.0f pp\t%s\t%s\n", r.Variant.Name, rate(r.Train),
-			r.TrainDelta*100, rate(r.Holdout), r.HoldoutDelta*100, pstr(r.P), verdict)
+		holdDelta, p := fmt.Sprintf("%+.0f pp", r.HoldoutDelta*100), pstr(r.P)
+		if r.Verdict == NoHoldout {
+			holdDelta, p = "–", "–"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%+.0f pp\t%s\t%s\t%s\t%s\n", r.Variant.Name, rate(r.Train),
+			r.TrainDelta*100, rate(r.Holdout), holdDelta, p, verdict)
 	}
 	tw.Flush()
 	fmt.Fprintf(w, "\n%s\n", a.Recommendation)
+	if len(a.Rows) == 0 {
+		return
+	}
 	if n := a.Rows[0].Holdout.Trials; n > 0 && n < minHoldoutTrials {
 		fmt.Fprintf(w, "\nnote: the held-out set has only %d trials per variant. Differences need to be large to\n"+
 			"reach significance; raise --runs or add scenarios before trusting a \"same\" verdict.\n", n)

@@ -119,13 +119,13 @@ toolgauge tune --variants examples/github-issues/variants.yaml examples/github-i
 ```
 
 ```
-scenarios: 5 for ranking, 5 held out for confirmation (feature-request, find-open-issues, ...)
+scenarios: 5 for ranking, 5 held out for confirmation, 50% (feature-request, find-open-issues, ...)
 
 VARIANT        TRAIN        Δ TRAIN  HELD-OUT     Δ HELD-OUT  P (HOLM)  VERDICT
 baseline       92% (46/50)  –        88% (44/50)  –           –         –
 concise        38% (19/50)  -54 pp   40% (20/50)  -48 pp      <0.001    worse
 with-synonyms  92% (46/50)  +0 pp    88% (44/50)  +0 pp       1.000     same
-with-examples  94% (47/50)  +2 pp    88% (44/50)  +0 pp       1.000     same
+with-examples  92% (46/50)  +0 pp    88% (44/50)  +0 pp       1.000     same
 
 No variant beat the baseline by at least 5 pp on the training scenarios. Keep the current descriptions.
 ```
@@ -143,10 +143,18 @@ suits a real model.
 The held-out check uses the same test as `compare` (Fisher's exact test,
 one-sided) with Holm correction across all variants, because each extra
 variant is another chance to get lucky. Use `--holdout` to change the
-fraction (default 0.3), `--min-delta` for the smallest difference that
+fraction (default 0.3; small groups round up, see below), `--min-delta` for the smallest difference that
 counts, and `--out` to save the full result as JSON. With a paid provider,
 `tune` prints the number of requests it plans before sending any; the cache
 makes a rerun free, and changing one variant only sends that variant again.
+If the run stops early (budget or Ctrl-C), `tune` shows what finished but
+gives no recommendation, since the variants that did not run could change it.
+
+The split is made per expected tool, and every tool keeps at least one
+scenario on each side. With only two scenarios per tool, as in the example
+suite, that means half of them are held out whatever `--holdout` says; the
+split line prints the actual share. Add scenarios to get closer to the
+requested fraction.
 
 ## Writing a suite
 

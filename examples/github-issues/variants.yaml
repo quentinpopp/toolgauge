@@ -28,20 +28,23 @@ with-synonyms:
     example bug, priority or needs-triage.
 
 # Keeps the original wording and adds a concrete example request to each.
+# The examples are deliberately not taken from the suite: an example that
+# copies a scenario prompt hands the model the answer to that test, and the
+# variant then measures leakage instead of a better description.
 with-examples:
   create_issue: >
     Create a new issue in a GitHub repository. Use this when the user wants to
-    report a bug or file a feature request. Example: "Report a bug in
-    acme/web: the login button is broken."
+    report a bug or file a feature request. Example: "Open a ticket in
+    acme/docs: the search page shows a blank screen."
   search_issues: >
     Search existing issues in a repository by text, state (open or closed) or
     label. Use this to find, list or look up issues before acting on them.
-    Example: "Find open issues in acme/web about checkout."
+    Example: "Which issues in acme/docs are about broken links?"
   close_issue: >
     Close an issue by number, optionally with a closing comment. Use this when
     an issue is fixed, resolved, a duplicate or no longer relevant. Example:
-    "Issue 42 in acme/web is fixed, close it."
+    "acme/docs issue 3 was resolved by the last release, please close it."
   add_label: >
     Add a label to an existing issue by number, for example to tag or
-    categorise it as bug, priority or needs-triage. Example: "Tag issue 15 in
-    acme/web with priority."
+    categorise it as bug, priority or needs-triage. Example: "Mark acme/docs
+    issue 8 as a bug."

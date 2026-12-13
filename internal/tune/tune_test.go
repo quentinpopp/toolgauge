@@ -340,3 +340,28 @@ func TestEvaluateDropsVariantCutShortByBudget(t *testing.T) {
 		t.Fatalf("only the finished baseline may be returned, a half-run variant is not comparable: %+v", rs)
 	}
 }
+
+func TestMarkIncompleteWithdrawsRecommendation(t *testing.T) {
+	a := Analyze([]Result{res(BaselineName, 50, 50)}, opts)
+	a.MarkIncomplete(1, 4)
+	if !a.Incomplete || a.Confirmed || strings.Contains(a.Recommendation, "Keep the current") ||
+		!strings.Contains(a.Recommendation, "0 of 3 variants") {
+		t.Errorf("got %+v", a)
+	}
+}
+
+func TestWriteTextWithoutHoldout(t *testing.T) {
+	b0 := Result{Variant: Variant{Name: BaselineName}, Train: sum(50, 100)}
+	v := Result{Variant: Variant{Name: "v"}, Train: sum(51, 100)}
+	a := Analyze([]Result{b0, v}, opts)
+	var b strings.Builder
+	a.WriteText(&b, Split{Train: []string{"a"}})
+	out := b.String()
+	if strings.Contains(out, "+0 pp") || strings.Contains(out, "1.000") {
+		t.Errorf("held-out columns must be empty without a held-out set:\n%s", out)
+	}
+	if !strings.Contains(out, "not protected against overfitting") {
+		t.Errorf("missing overfitting warning:\n%s", out)
+	}
+	(Analysis{}).WriteText(&b, Split{}) // must not panic
+}

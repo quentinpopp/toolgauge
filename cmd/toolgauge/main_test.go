@@ -109,6 +109,27 @@ func TestTuneEndToEnd(t *testing.T) {
 	}
 }
 
+func TestTuneStoppedEarlyGivesNoRecommendation(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "tune.json")
+	// 10 scenarios x 10 runs: the budget covers the baseline and part of the
+	// first variant.
+	code, text := cli(t, "tune", "--variants", variants, "--runs", "10", "--max-requests", "150", "--out", out, suite)
+	if code != exitError {
+		t.Fatalf("got exit %d, want %d\n%s", code, exitError, text)
+	}
+	if !strings.Contains(text, "INCOMPLETE") || !strings.Contains(text, "No recommendation") ||
+		strings.Contains(text, "Keep the current") {
+		t.Errorf("unexpected output:\n%s", text)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"incomplete": true`) {
+		t.Errorf("saved result not marked incomplete:\n%s", data)
+	}
+}
+
 func TestTuneErrors(t *testing.T) {
 	dir := t.TempDir()
 	badTool := filepath.Join(dir, "bad.yaml")
